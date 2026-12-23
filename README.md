@@ -1,66 +1,66 @@
 # Fantasy Basketball Predictor
 
-A machine learning pipeline that predicts per-game fantasy basketball points for NBA players, then aggregates those predictions into draft rankings and a current-season form board for my Yahoo head-to-head points league.
+**Can a machine learning model beat the 10-game average that most fantasy managers use? Yes, but only by 1%.**
 
-## Motivation
+![Model average compared with actual average for ten top players](assets/predicted_vs_actual.png)
 
-I play fantasy basketball in a Yahoo H2H points league, and I wanted to find out whether a trained model could rank players more accurately than the rolling-average heuristic most managers (including me) rely on. I am a tenth grader preparing for a future data analyst internship, and I wrote this project to work through a complete ML lifecycle on my own data rather than follow another tutorial. The constraint I set at the start was that every modeling decision had to be defensible in an interview, not just functional in a notebook.
+I play in a Yahoo head-to-head points league, and I wanted to know if a trained model could do better than the rolling average everyone checks. This project takes four seasons of NBA game logs, builds features from them, and tests a LightGBM model on a season it never saw.
 
 ## Results
 
-| Metric | Baseline (10-game rolling average) | LightGBM |
-|---|---|---|
-| Per-game MAE | 10.19 FP | **10.09 FP** |
-| Season rank correlation (Spearman) | **0.994** | 0.990 |
-| R² | — | 0.426 |
+Trained on 2021–22 through 2023–24, tested on 25,332 player-games from 2024–25:
 
-LightGBM improved on the baseline by roughly one percent of MAE, but the baseline produced slightly more accurate full-season rankings. I treat that as the most interesting finding of the project. When predictions are summed across eighty-plus games, per-game errors cancel out and both methods converge to nearly identical season totals. Model complexity stops earning its keep somewhere around the point where the law of large numbers takes over.
+| Method | Average error (fantasy points per game) |
+|---|---|
+| 10-game rolling average | 10.19 |
+| LightGBM | **10.09** |
 
-## Pipeline
+The model's R² is 0.426. On the first 2,661 player-games of 2026–27, its average error was 10.54. I haven't calculated the baseline for that period yet, so I can't say whether the model still wins there.
 
-Five Jupyter notebooks, each a self-contained stage with inputs, outputs, and a written insight statement.
+The small gap is the main thing I learned here. Most of what a box score can tell you about a player's next game is already in their recent average.
 
-1. `module_1_data_audit.ipynb` — four seasons of player game logs pulled from `nba_api`, audited across scope, integrity, column quality, value sanity, and time structure. Final dataset: 104,641 rows, 925 players.
-2. `module_2_feature_engineering.ipynb` — nine leakage-safe features: rest days (capped and decomposed into a return-from-absence flag), rolling fantasy points over 5 and 10 games, rolling minutes, rolling standard deviation, momentum (short minus long rolling mean), home/away, and opponent fantasy points allowed over the previous 10 games.
-3. `module_3_modeling.ipynb` — LightGBM trained on 2021–2024 and tested on 2024–25 using a chronological split. Compared directly against the rolling-average baseline on MAE, RMSE, and R².
-4. `module_4_projections.ipynb` — per-game predictions aggregated into player-season projections. Two rankers produced: a season total (sum) and a per-game average filtered to a thirty-game minimum. Both compared against baseline using Spearman rank correlation.
-5. `module_5_predict_current_season.ipynb` — model re-trained on five full seasons (2021–2026) and used to predict the in-progress 2026–27 season. Outputs a current-form ranker that refreshes on live data.
+## How it works
 
-## Key technical decisions
+| Notebook | What it does |
+|---|---|
+| `module_1_data_audit` | Checks 104,641 rows and 925 players for duplicates, gaps and odd values |
+| `module_2_feature_engineering` | Builds nine features, including recent form, minutes, rest and opponent defense |
+| `module_3_modeling` | Trains LightGBM and compares it with the baseline |
+| `module_4_projections` | Averages predictions by player |
+| `module_5_predict_current_season` | Retrains on five seasons and ranks players by current form |
 
-**Chronological train/test split.** I never randomly shuffled the data. A random split would allow the model to train on future games to predict past ones, which produces inflated test metrics while hiding a model that will fail the moment it reaches production.
+## Decisions I'd defend
 
-**Leakage-safe rolling features.** Every rolling feature uses `.shift(1)` before `.rolling(N)` so that the current game is excluded from its own window. I caught an early bug in my rolling calculation by sanity-checking a specific player's first six games against expected values; the groupby context had been lost between `.shift` and `.rolling`, which rolled values across player boundaries. The fix was moving the entire chain inside a single `transform`.
+- **Split by date, never randomly.** A random split would let the model learn from future games.
+- **Only use the past.** Every rolling feature skips the current game before averaging.
+- **Check by hand.** I compared one player's first games with the values I expected and found averages leaking from one player into the next. Moving the whole calculation inside a single `transform` fixed it.
+- **Always compare with something simple.** An error of 10.09 means nothing until you know the easy method gets 10.19.
 
-**Rolling-average baseline.** Every regression metric is reported alongside the baseline. A model that cannot beat a rule computable in Excel does not earn its place in production, and reporting ML metrics in isolation is the single easiest way to look more useful than I actually am.
+## What this doesn't show
 
-**Two rankers, two use cases.** A full-season draft board rewards durability and uses the season-total projection. Mid-season decisions (waiver claims, weekly matchups, DFS lineups) should use a per-game average with a sample-size floor. Collapsing the two into a single ranking would conflate two different questions.
+- **It isn't a draft forecast.** Module 4 reports rank correlations of 0.994 for the baseline and 0.990 for LightGBM. Those predictions update during the season using games from that same season, so high numbers are expected. A real draft test would only use data from before opening night.
+- **One full test season.** I need more before trusting a 1% difference.
+- **Stars are underrated.** The model had Jokić at 58.3 points per game. He averaged 69.7.
+- **Box scores only.** It knows nothing about injuries or starting lineups.
+- **No tuning.** I used one reasonable set of model settings.
 
-**Ablation over feature importance.** I added a rolling standard deviation feature that immediately became a top-three feature by LightGBM importance, but MAE barely moved when I removed it. Importance measures how often a tree splits on a feature, not whether that feature carries new information beyond existing correlated features. Ablation is the only honest test.
-
-## What I learned
-
-- Target leakage is the worst failure mode in ML because it does not show up in test metrics. It only appears after deployment, when the leaked future information no longer exists.
-- Feature engineering accounts for most of the gain. The difference between my baseline and my model is small compared to the difference that features of this shape made over raw columns.
-- Rank correlation and MAE answer different questions. Reporting only one makes you blind to the other.
-- Debugging AI-generated code is itself a core skill, especially for anyone working with pandas groupby chains where intermediate state is easy to lose.
-
-## Limitations
-
-- Only one test season (2024–25). A stronger evaluation would cross-validate across multiple holdout seasons.
-- Box-score features only. Injury reports, Vegas totals, and starting-lineup announcements are the most likely sources of further improvement; adding more variations of rolling averages shows clear diminishing returns.
-- Tree models regress to the mean. The model systematically under-predicts elite players (Jokić, Luka, Wembanyama) and over-predicts replacement-level players. For the top five picks of a draft, I would trust the baseline over LightGBM.
-- No hyperparameter tuning. The model uses sensible defaults (500 estimators, learning rate 0.05, 31 leaves) because at a one-percent gain over baseline, further tuning is not the right next investment.
-
-## Reproducing
-
-All data is pulled live from `nba_api`; nothing is committed. Dependencies in `requirements.txt`.
+## Run it
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
+git clone https://github.com/sankalp-nagineni/fantasy-basketball-predictor.git
+cd fantasy-basketball-predictor
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+python download_data.py
 jupyter lab
 ```
 
-Run the notebooks in order (`module_1` through `module_5`). Module 5 re-trains and refreshes against the live NBA API; the top-30 current-form ranker at the bottom of that notebook is the actionable output I use during the season.
+Run the notebooks in order, 1 through 5. The data comes from `nba_api` and isn't stored in this repository.
+
+## Next
+
+1. A preseason forecast that only uses earlier seasons
+2. Several test seasons instead of one
+3. Removing features one at a time to see which ones matter
+
+I wrote most of this project myself, with AI tools helping on some of the code and debugging.
